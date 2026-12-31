@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<View version="0.3" width="400" height="276" alpha="1" name="AscentClient">
+  <Text name="ascent" id="1" x="26" y="10" v="true" size="9" space="0" color="#FFF2F3F7" alpha="255"/>
+  <Text name="client" id="2" x="62" y="10" v="true" size="9" space="0" color="#FFA78BFA" alpha="255"/>
+</View>
