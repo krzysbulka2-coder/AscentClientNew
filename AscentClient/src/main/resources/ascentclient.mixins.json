@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "pl.ascent.client.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["KeyboardMixin", "LivingEntityMixin", "PlayerEntityRendererMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
