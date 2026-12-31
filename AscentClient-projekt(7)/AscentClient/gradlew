@@ -1,0 +1,15 @@
+#!/bin/sh
+# Prawdziwy Gradle Wrapper: sh gradlew build
+set -e
+APP_HOME="$(cd "$(dirname "$0")" && pwd)"
+DIST="gradle-8.12-bin"
+BASE="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/$DIST"
+JAR="$BASE/$DIST/lib/gradle-launcher-8.12.jar"
+if [ ! -f "$JAR" ]; then
+  mkdir -p "$BASE"
+  URL="https://services.gradle.org/distributions/$DIST.zip"
+  if command -v curl >/dev/null 2>&1; then curl -L -o "$BASE/$DIST.zip" "$URL"; else wget -O "$BASE/$DIST.zip" "$URL"; fi
+  unzip -q -o "$BASE/$DIST.zip" -d "$BASE"
+fi
+CLASSPATH="$(find "$BASE/$DIST/lib" -name '*.jar' | tr '\n' ':')"
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -Xmx1g -classpath "$CLASSPATH" org.gradle.launcher.GradleMain "$@"
