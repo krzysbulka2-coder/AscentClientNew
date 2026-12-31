@@ -23,10 +23,12 @@ public class Module {
     protected <T extends Setting> T add(T setting) { settings.add(setting); return setting; }
 
     public void toggle() {
+        if (!enabled && pl.ascent.client.AscentClient.terminated) return;
         enabled = !enabled;
-        if (!enabled) onDisable();
+        if (enabled) onEnable(); else onDisable();
     }
 
+    public void onEnable() {}
     public void onDisable() {}
     /** Zwraca true, gdy klawisz zostal obsluzony (np. klawisz modulu dzialajacego na przytrzymanie). */
     public boolean onKey(int key, boolean pressed) { return false; }

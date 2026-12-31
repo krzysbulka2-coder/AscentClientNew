@@ -6,6 +6,7 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
 import pl.ascent.client.render.Draw;
+import pl.ascent.client.render.Frame;
 import pl.ascent.client.setting.*;
 
 
@@ -31,7 +32,8 @@ public class TriggerBot extends Module {
     @Override public void onTick() {
         if (pausedTicks > 0) { pausedTicks--; nextAttack = 0; return; }
         // Klikanie w GUI, menu albo konsoli moglo by kliknac w zly slot.
-        if (mc.currentScreen != null || mc.interactionManager == null || mc.getAttackCooldownProgress(0f) < 0.95f) return;
+        if (mc.currentScreen != null || mc.interactionManager == null
+                || mc.player.getAttackCooldownProgress(0f) < 0.95f) return;
         Entity target = target();
         if (target == null) { nextAttack = 0; return; }
         long now = System.currentTimeMillis();

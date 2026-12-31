@@ -2,7 +2,6 @@ package pl.ascent.client.gui;
 
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.render.RenderLayer;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.text.Text;
 import org.lwjgl.glfw.GLFW;
@@ -14,375 +13,421 @@ import pl.ascent.client.module.Modules;
 import pl.ascent.client.setting.*;
 
 import java.awt.Color;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
-/** LPM na module: wlacz/wylacz. PPM na module: rozwin/ukryj jego ustawienia. Esc lub prawy Ctrl zamyka GUI. */
+/**
+ * GUI wzorowane na zrzucie: pasek zakladek u gory, ponizej siatka kart modulow w dwoch kolumnach
+ * (nazwa + jednolinijkowy opis), a dla wybranego modulu panel ustawien po prawej.
+ * Rysowane bez przycinania (enableScissor) - wszystko jest w obszarze okna, wiec nic nie znika.
+ * LPM na karcie: wlacz/wylacz. PPM: wybierz i pokaz ustawienia. Esc lub prawy Ctrl zamyka.
+ */
 public class ClickGui extends Screen {
-    private static final int BG_TOP = 0xF214141B, BG_BOTTOM = 0xF20C0D12, TABS_BG = 0xFF111218;
-    private static final int CARD = 0xFF1B1C24, HOVER = 0xFF252732, TRACK = 0xFF30323F;
-    private static final int TEXT = 0xFFF2F3F7, MUTED = 0xFF8B8EA0, MUTED2 = 0xFF5D6072;
-    private static final int HEADER = 32, LIST = 146;
-    private static final float SCALE = 0.85f;
-    private static final String[] CHANNELS = {"O", "N", "J", "K"};
+    // kolory z logo Grima (fioletowe tlo, jasne karty, akcent rozowy)
+    private static final int WINDOW = 0xFF12091F, TOPBAR = 0xFF1A0E2B, CARD = 0xFF241636, CARD_HOVER = 0xFF2E1C44;
+    private static final int CARD_ON = 0xFF3A1E5C, CARD_ON_HOVER = 0xFF452270, EDGE = 0xFF3D2460;
+    private static final int TEXT = 0xFFF3EEFA, MUTED = 0xFF9A8CAE, DIM = 0xFF6E6084;
+    private static final int ACCENT = 0xFFD95CE8, GOOD = 0xFF5BD98A;
+    private static final int FIELD = 0xFF1D102E;
 
-    // Pamietane miedzy otwarciami.
+    private static final int W = 660, H = 340, TOP = 34, PAD = 10, GAP = 8, FIELD_W = 196;
+    private static final int CARD_H = 40, DESC_H = 10;
+
     private static Category tab = Category.COMBAT;
+
+    /** Zakladka startowa zawsze ma moduly (po zmianach w Modules). */
+    private static Category startTab() {
+        for (Category c : Category.values()) {
+            for (Module m : Modules.ALL) if (m.category == c) return c;
+        }
+        return Category.COMBAT;
+    }
+    private static Module picked = null;
     private static int offsetX, offsetY;
 
-    // uklad wirtualny: przeliczany na piksele w layout()
-    private int x, y, w, h, scroll, visible;
     private float s, ox, oy;
-    private boolean moving, binding;
     private double grabX, grabY;
-    private NumberSetting dragged;
+    private boolean moving, binding;
+    private NumberSetting dragNum;
     private ColorSetting dragColor;
     private int channel;
+    private int scroll, panelScroll;
+    private int gridX, gridY, gridW, gridH;
+    private int panelBox;
 
-    public ClickGui() { super(Text.literal("AscentClient")); }
+    private static final class Hit {
+        final int x, y, w, h;
+        final Module m;
+        Hit(int x, int y, int w, int h, Module m) { this.x = x; this.y = y; this.w = w; this.h = h; this.m = m; }
+        boolean has(float px, float py) { return px >= x && px < x + w && py >= y && py < y + h; }
+    }
+    private final List<Hit> hits = new ArrayList<>();
+
+    public ClickGui() { super(Text.literal("AscentClient")); if (Modules.ALL.stream().noneMatch(m -> m.category == tab)) tab = startTab(); }
 
     @Override protected void init() { layout(); }
     @Override public boolean shouldPause() { return false; }
     @Override public void removed() { Config.save(); }
 
     private void layout() {
-        w = Math.min(400, width - 16);
-        h = Math.min(276, height - 16);
-        s = Math.min(SCALE, Math.min((width - 16f) / w, (height - 16f) / h));
-        ox = (width - w * s) / 2f + offsetX;
-        oy = (height - h * s) / 2f + offsetY;
-        ox = Math.max(0, Math.min(width - w * s, ox));
-        oy = Math.max(0, Math.min(height - h * s, oy));
-        x = (int) ox;
-        y = (int) oy;
+        s = Math.min(1f, Math.min((width - 8f) / W, (height - 8f) / H));
+        ox = Math.max(0, Math.min(width - W * s, (width - W * s) / 2f + offsetX));
+        oy = Math.max(0, Math.min(height - H * s, (height - H * s) / 2f + offsetY));
     }
+    private float vx(double mx) { return (float) ((mx - ox) / s); }
+    private float vy(double my) { return (float) ((my - oy) / s); }
 
-    private List<Module> modules() {
-        return Modules.ALL.stream().filter(m -> m.category == tab).toList();
-    }
-    private int listTop() { return HEADER + 12; }
-    private int panelX() { return 12 + LIST + 10; }
-    private int contentTop() { return HEADER + 10; }
-    private float ux(double mx) { return (float) ((mx - ox) / s); }
-    private float uy(double my) { return (float) ((my - oy) / s); }
-    private static boolean in(float mx, float my, float x, float y, float w, float h) {
-        return mx >= x && mx < x + w && my >= y && my < y + h;
-    }
+    // ---------- dane modulow ----------
 
-    static int alpha(int argb, float mul) {
-        return Math.round((argb >>> 24) * Math.max(0f, Math.min(1f, mul))) << 24 | argb & 0xFFFFFF;
+    private List<Module> list() {
+        return Modules.ALL.stream().filter(m -> m.category == tab).sorted(Comparator.comparing(m -> m.name)).toList();
     }
-    private static int mix(int a, int b, float t) {
-        int r = (int) ((a >> 16 & 255) + ((b >> 16 & 255) - (a >> 16 & 255)) * t);
-        int g = (int) ((a >> 8 & 255) + ((b >> 8 & 255) - (a >> 8 & 255)) * t);
-        int bl = (int) ((a & 255) + ((b & 255) - (a & 255)) * t);
-        return r << 16 | g << 8 | bl;
+    /** Opis modulu pod nazwa (krotki, po angielsku jak w zrzucie). */
+    private static String desc(Module m) {
+        return switch (m.name) {
+            case "KillAura" -> "Automatically attacks nearby targets";
+            case "TriggerBot" -> "Attacks when a target is in crosshair";
+            case "LEGIT Auto Totem" -> "Opens inventory and puts a totem in off hand";
+            case "Auto Totem" -> "Silently moves a totem to off hand";
+            case "AutoArmor" -> "Equips the best armor from inventory";
+            case "AutoCrystal" -> "Automatically places crystals";
+            case "AutoClicker" -> "Clicks for you while holding attack";
+            case "ClickAimAssist" -> "Helps aim on click toward the target";
+            case "AimAssist" -> "Gently pulls your aim to nearby targets";
+            case "ShieldBreaker" -> "Hits a blocking opponent shield";
+            case "AntiMisclick" -> "Blocks accidental attacks on friends";
+            case "JumpReset" -> "Jumps after being hit to reduce knockback";
+            case "ElytraSwap" -> "Swaps chestplate with elytra";
+            case "TotemRefill" -> "Refills totems into the hotbar";
+            case "Velocity" -> "Shows and tweaks knockback values";
+            case "Reach" -> "Interaction reach setting";
+            case "WTap" -> "Releases W after hit for more knockback";
+            case "WindHop" -> "Jumps with wind charge mid air";
+            case "DoubleTap" -> "Performs aerial double jump";
+            case "MaceAura" -> "Attacks with Mace automatically";
+            case "MaceSwap" -> "Switches to Mace in hotbar";
+            case "AutoDoubleHand" -> "Double hands the totem";
+            case "AutoPearlCatch" -> "Catches pearls mid air";
+            case "AutoStunSlam" -> "Slam after breaking a shield";
+            case "Misplace" -> "Marks spots where you are hidden";
+            case "AirAnchor" -> "Places anchor in air";
+            case "AnchorMacro" -> "Charges and explodes an anchor";
+            case "CrystalOptimizer" -> "Optimizes crystal placement";
+            case "NoJumpDelay" -> "Removes jump cooldown";
+            case "AutoSprint" -> "Always sprints while moving forward";
+            case "NoFall" -> "Prevents fall damage";
+            case "Tracers" -> "Lines to players through walls";
+            case "Nametags" -> "Name, HP, distance, ping and armor";
+            case "Hitboxes" -> "Shows enlarged entity hitboxes";
+            case "Fullbright" -> "Bright vision in the dark";
+            case "Zoom" -> "Zoom with a keybind";
+            case "Watermark" -> "Client watermark with FPS";
+            case "ChinaHat" -> "Glowing cone hat above the head";
+            case "Capes" -> "Custom glowing cape";
+            case "Trails" -> "Fading trail behind the player";
+            case "Particles" -> "Glowing shaped particles";
+            case "NoPush" -> "Ignores entity pushing";
+            case "AirStuck" -> "Freezes you in place or hovers";
+            case "AutoFishing" -> "Casts and reels the rod at players";
+            case "Ambience" -> "Changes sky color";
+            case "SwingAnimations" -> "Changes swing animation";
+            case "2DESP" -> "2D boxes with health and name";
+            case "TargetESP" -> "Highlights your target";
+            case "TargetHUD" -> "Target panel in HUD";
+            case "BindsHUD" -> "Bound modules list in HUD";
+            case "SelfDestruct" -> "Hides or deletes the client";
+            default -> m.name;
+        };
     }
-    /** Akcent od jasnego do ciemniejszego wg czasu (delikatne tętno). */
-    public static int pulse() {
-        int c = ACCENT.argb() & 0xFFFFFF;
-        return mix(c | 0xFFFFFF, c, (float) (0.35 + 0.35 * Math.sin(System.currentTimeMillis() / 900.0)));
-    }
-    public static ColorSetting accentSetting() { return ACCENT; }
 
     // ---------- rysowanie ----------
 
-    private int track(float bright) {
-        int a = pulse();
-        int r = Math.min(255, (a >> 16 & 255) * 40 / 255 + Math.round(bright * 40));
-        int g = Math.min(255, (a >> 8 & 255) * 40 / 255 + Math.round(bright * 44));
-        int bl = Math.min(255, (a & 255) * 40 / 255 + Math.round(bright * 64) + 40);
-        return 0xFF000000 | r << 16 | g << 8 | bl;
+    private void text(DrawContext c, String str, float x, float y, int color) {
+        c.drawText(textRenderer, str, Math.round(x), Math.round(y), color, false);
+    }
+    private void textRight(DrawContext c, String str, float right, float y, int color) {
+        text(c, str, right - textRenderer.getWidth(str), y, color);
+    }
+    private int small(DrawContext c, String str, float x, float y, int color, float scale) {
+        c.getMatrices().push();
+        c.getMatrices().translate(x, y, 0);
+        c.getMatrices().scale(scale, scale, 1f);
+        c.drawText(textRenderer, str, 0, 0, color, false);
+        c.getMatrices().pop();
+        return Math.round(textRenderer.getWidth(str) * scale);
+    }
+    private static void box(DrawContext c, float x0, float y0, float x1, float y1, int color) {
+        c.fill(Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1), color);
     }
 
-    private void text(DrawContext c, String str, float tx, float ty, int color) {
-        c.drawText(textRenderer, str, Math.round(tx), Math.round(ty), color, false);
-    }
-    private void textRight(DrawContext c, String str, float right, float ty, int color) {
-        text(c, str, right - textRenderer.getWidth(str), ty, color);
-    }
-    private static final ColorSetting ACCENT = new ColorSetting("Kolor akcentu", 0xFF8B5CF6);
-
-    /**
-     * Zaokrąglony prostokąt z płynnym rogiem. Kanwa GUI nie ma alfy w fill, więc zaokrąglenie robimy "cięciem"
-     * tła: wirtualne okno rysujemy najpierw w prostokącie koloru tła, a rogi ściągają kroki o grubości 1px.
-     */
-    private void roundFill(DrawContext c, int z, float x0, float y0, float x1, float y1, float radius, int color) {
-        if (x1 - x0 <= 0 || y1 - y0 <= 0) return;
-        float r = Math.min(radius, Math.min((x1 - x0) / 2, (y1 - y0) / 2));
-        int ix0 = Math.round(x0), ix1 = Math.round(x1), iy0 = Math.round(y0), iy1 = Math.round(y1);
-        c.fill(ix0 + (int) r, iy0, ix1 - (int) r, iy1, color);
-        int steps = (int) Math.ceil(r);
-        for (int i = 0; i < steps; i++) {
-            float t = (i + 0.5f) / steps;
-            int inset = Math.round(r * (1 - (float) Math.sqrt(Math.max(0, 1 - t * t))));
-            c.fill(ix0 + inset, iy0 + i, ix1 - inset, iy0 + i + 1, color);
-            c.fill(ix0 + inset, iy1 - i - 1, ix1 - inset, iy1 - i, color);
-        }
-        // środek pomiędzy łukami
-        c.fill(ix0, iy0 + steps, ix1, iy1 - steps, color);
-    }
-    private void roundOutline(DrawContext c, int z, float x0, float y0, float x1, float y1, int color) {
-        float r = Math.min(6f, Math.min((x1 - x0) / 2, (y1 - y0) / 2));
-        int ix0 = Math.round(x0), ix1 = Math.round(x1), iy0 = Math.round(y0), iy1 = Math.round(y1);
-        c.fill(ix0 + (int) r, iy0, ix1 - (int) r, iy0 + 1, color);
-        c.fill(ix0 + (int) r, iy1 - 1, ix1 - (int) r, iy1, color);
-        c.fill(ix0, iy0 + (int) r, ix0 + 1, iy1 - (int) r, color);
-        c.fill(ix1 - 1, iy0 + (int) r, ix1, iy1 - (int) r, color);
-        int steps = (int) Math.ceil(r);
-        for (int i = 0; i < steps; i++) {
-            float t = (i + 0.5f) / steps;
-            int inset = Math.round(r * (1 - (float) Math.sqrt(Math.max(0, 1 - t * t))));
-            c.fill(ix0 + inset, iy0 + i, ix0 + inset + 1, iy0 + i + 1, color);
-            c.fill(ix1 - inset - 1, iy0 + i, ix1 - inset, iy0 + i + 1, color);
-            c.fill(ix0 + inset, iy1 - i - 1, ix0 + inset + 1, iy1 - i, color);
-            c.fill(ix1 - inset - 1, iy1 - i - 1, ix1 - inset, iy1 - i, color);
-        }
-    }
     @Override public void render(DrawContext c, int mx, int my, float delta) {
         layout();
-        float ux = ux(mx), uy = uy(my);
-        c.fill(0, 0, width, height, 0x66000000);
+        float ux = vx(mx), uy = vy(my);
+        hits.clear();
 
-        // cień + okno
-        for (int i = 3; i >= 1; i--) {
-            roundFill(c, -3, x - i * 2, y - i * 2, x + w * s + i * 2, y + h * s + i * 2, 14, 0x30000000);
-        }
+        c.fill(0, 0, width, height, 0x99000000);
         c.getMatrices().push();
         c.getMatrices().translate(ox, oy, 0);
         c.getMatrices().scale(s, s, 1f);
 
-        // obudowa: gradient + pasek akcentu
-        c.fillGradient(RenderLayer.getGui(), 0, 0, w, h, BG_TOP, BG_BOTTOM, 0);
-        c.fillGradient(RenderLayer.getGui(), 0, 0, w, 3, pulse(), pulse(), 0);
-        c.fill(0, HEADER + 11, w, HEADER + 12, 0xFF262835);
-        roundOutline(c, 0, 0, 0, w, h, 0xFF2B2D3A);
+        // ramka okna
+        box(c, 0, 0, W, H, WINDOW);
+        box(c, 0, 0, W, 1, EDGE);
+        box(c, 0, H - 1, W, H, EDGE);
+        box(c, 0, 0, 1, H, EDGE);
+        box(c, W - 1, 0, W, H, EDGE);
+        box(c, 0, TOP - 1, W, TOP, EDGE);
+        box(c, 0, 0, W, 3, ACCENT);
 
-        // nagłówek
-        roundFill(c, 6, 12, 8, 20, 16, 4, pulse());
-        roundFill(c, 7, 14, 10, 18, 14, 2, 0xFFFFFFFF);
-        text(c, "Ascent", 26, 10, TEXT);
-        text(c, "Client", 26 + textRenderer.getWidth("Ascent") + 2, 10, pulse());
-        textRight(c, "1.21.4  ·  prawy Ctrl", w - 12, 11, MUTED2);
+        drawTopBar(c, ux, uy);
 
-        // pigułki zakładek
-        float tx = 12, ty = HEADER + 12;
-        for (Category cat : Category.values()) {
-            int tw = textRenderer.getWidth(cat.title) + 20;
-            boolean on = cat == tab;
-            boolean hov = in(ux, uy, tx, ty, tw, 20);
-            if (on) {
-                roundFill(c, 2, tx, ty, tx + tw, ty + 20, 10, alpha(pulse(), 0.22f));
-                roundOutline(c, 3, tx, ty, tx + tw, ty + 20, pulse());
-            } else if (hov) roundFill(c, 2, tx, ty, tx + tw, ty + 20, 10, HOVER);
-            text(c, cat.title, tx + 10, ty + 6, on ? 0xFFFFFFFF : MUTED);
-            tx += tw + 6;
-        }
-        textRight(c, "LPM: włącz  ·  PPM: ustawienia", w - 12, HEADER + 18, MUTED2);
+        boolean hasPanel = picked != null;
+        gridX = PAD;
+        gridY = TOP + PAD;
+        gridH = H - gridY - PAD;
+        gridW = hasPanel ? W - FIELD_W - PAD * 3 : W - PAD * 2;
+        drawGrid(c, ux, uy);
+        if (hasPanel) drawPanel(c, ux, uy);
 
-        // lista modułów
-        float lx = 12, lw = LIST, ly0 = listTop();
-        visible = h - 14 - listTop();
-        int contentH = 0;
-        for (Module m : modules()) contentH += 26;
-        scroll = Math.max(0, Math.min(scroll, Math.max(0, contentH - visible)));
-        c.enableScissor(x, y + Math.round(listTop() * s), x + Math.round((12 + lw) * s), y + Math.round(h * s) - 4);
-        float ly = ly0 - scroll;
-        for (Module m : modules()) {
-            boolean hov = in(ux, uy, lx, ly, lw, 24) && uy > listTop() - 2 && uy < h - 12;
-            float cardTop = ly, cardH = 24;
-            if (m.enabled) {
-                roundFill(c, 2, lx, ly, lx + lw, ly + cardH, 8, alpha(pulse(), 0.16f));
-                roundOutline(c, 3, lx, ly, lx + lw, ly + cardH, 8, alpha(pulse(), 0.55f));
-            } else roundFill(c, 2, lx, ly, lx + lw, ly + cardH, 8, hov ? HOVER : CARD);
-            roundFill(c, 4, lx + 8, ly + 9, lx + 11, ly + 15, 1.5f, m.enabled ? pulse() : MUTED2);
-            text(c, m.name, lx + 18, ly + 8, m.enabled ? TEXT : 0xFFB0B3C2);
-            if (m.key != -1) {
-                String k = keyName(m.key);
-                float kw = textRenderer.getWidth(k) + 10;
-                roundFill(c, 4, lx + lw - kw - 8, ly + 5, lx + lw - 8, ly + 19, 6, track(m.enabled ? 0.45f : 0.18f));
-                text(c, k, lx + lw - kw - 3, ly + 8, m.enabled ? 0xFFFFFFFF : MUTED);
-            }
-            if (m == selected) roundFill(c, 4, lx + lw - 4, ly + 9, lx + lw - 2, ly + 15, 1, pulse());
-            ly += 26;
-        }
-        c.disableScissor();
-
-        // prawy panel
-        if (selected != null) drawPanel(c, ux, uy, mx, my);
         c.getMatrices().pop();
     }
 
-    // ---------- prawy panel: ustawienia modulu ----------
+    private void drawTopBar(DrawContext c, float ux, float uy) {
+        // logo: kwadrat z ikonka "A"
+        box(c, 12, 8, 30, 26, ACCENT);
+        box(c, 15, 11, 27, 23, TOPBAR);
+        text(c, "A", 17, 12, ACCENT);
+
+        float tx = 40;
+        for (Category cat : Category.values()) {
+            int tw = textRenderer.getWidth(cat.title) + 18;
+            boolean on = cat == tab;
+            boolean hov = ux >= tx && ux < tx + tw && uy >= 8 && uy < 26;
+            box(c, tx, 8, tx + tw, 26, on ? ACCENT : hov ? CARD_HOVER : CARD);
+            text(c, cat.title, tx + 9, 13, on ? 0xFF160A22 : MUTED);
+            tx += tw + 6;
+        }
+        textRight(c, "1.21.4", W - 10, 13, DIM);
+    }
+
+    private void drawGrid(DrawContext c, float ux, float uy) {
+        List<Module> mods = list();
+        int cols = gridW >= 380 ? 2 : 1;
+        int colW = (gridW - GAP * (cols - 1)) / cols;
+        int rows = (mods.size() + cols - 1) / cols;
+        int total = rows * (CARD_H + GAP) - GAP;
+        scroll = Math.max(0, Math.min(scroll, Math.max(0, total - gridH)));
+
+        for (int i = 0; i < mods.size(); i++) {
+            Module m = mods.get(i);
+            int col = i % cols, row = i / cols;
+            int x = gridX + col * (colW + GAP);
+            int y = gridY + row * (CARD_H + GAP) - scroll;
+            if (y + CARD_H <= gridY || y >= gridY + gridH) continue; // poza polem widoku
+
+            boolean hov = ux >= x && ux < x + colW && uy >= Math.max(y, gridY) && uy < Math.min(y + CARD_H, gridY + gridH);
+            int bg = m == picked ? (m.enabled ? CARD_ON_HOVER : CARD_HOVER)
+                    : m.enabled ? (hov ? CARD_ON_HOVER : CARD_ON) : (hov ? CARD_HOVER : CARD);
+            box(c, x, y, x + colW, y + CARD_H, bg);
+            if (m.enabled || m == picked) {
+                box(c, x, y, x + 3, y + CARD_H, ACCENT);
+                box(c, x, y, x + colW, y + 1, EDGE);
+                box(c, x, y + CARD_H - 1, x + colW, y + CARD_H, EDGE);
+            }
+            int nameX = x + 10;
+            text(c, m.name, nameX, y + 7, m.enabled ? TEXT : 0xFFD8CCEC);
+            if (m.key != -1) textRight(c, keyName(m.key), x + colW - 8, y + 7, DIM);
+            small(c, desc(m), nameX, y + 21, m.enabled ? MUTED : DIM, 0.8f);
+
+            if (y >= gridY && y + CARD_H <= gridY + gridH) hits.add(new Hit(x, y, colW, CARD_H, m));
+        }
+        if (total > gridH) {
+            int barH = Math.max(24, gridH * gridH / total);
+            int barY = gridY + (gridH - barH) * scroll / Math.max(1, total - gridH);
+            box(c, gridX + gridW + 3, barY, gridX + gridW + 5, barY + barH, ACCENT);
+        }
+    }
+
+    private void drawPanel(DrawContext c, float ux, float uy) {
+        int px = W - FIELD_W - PAD;
+        int py = TOP + PAD;
+        int pw = FIELD_W;
+        int ph = H - py - PAD;
+        box(c, px, py, px + pw, py + ph, CARD);
+        box(c, px, py, px + pw, py + 1, EDGE);
+        box(c, px, py + ph - 1, px + pw, py + ph, EDGE);
+        box(c, px, py, px + 1, py + ph, EDGE);
+        box(c, px + pw - 1, py, px + pw, py + ph, EDGE);
+
+        // naglowek z nazwa i przelacznikiem
+        box(c, px + 1, py + 1, px + pw - 1, py + 26, CARD_ON);
+        text(c, picked.name, px + 10, py + 9, TEXT);
+        switchBox(c, px + pw - 8, py + 8, picked.enabled);
+        textRight(c, "ustawienia", px + pw - 32, py + 9, DIM);
+
+        int top = py + 30;
+        int visible = py + ph - 8 - top;
+        panelBox = visible;
+        int content = 18;
+        for (Setting st : picked.settings) content += rowH(st);
+        panelScroll = Math.max(0, Math.min(panelScroll, Math.max(0, content - visible)));
+
+        // rysujemy tylko wiersze w obszarze panelu - bez scissora
+        int y = top - panelScroll;
+        int left = px + 8, right = px + pw - 10;
+        if (y >= top && y + 18 <= py + ph - 8) {
+            text(c, "Bind", left, y + 2, MUTED);
+            String bind = binding ? "wciśnij klawisz..." : picked.key == -1 ? "Brak" : keyName(picked.key);
+            boolean hov = ux >= left && ux < right && uy >= y && uy < y + 16;
+            textRight(c, bind, right, y + 2, binding ? ACCENT : hov ? TEXT : MUTED);
+            box(c, left, y + 15, right, y + 16, FIELD);
+        }
+        y += 18;
+        for (Setting st : picked.settings) {
+            int rh = rowH(st);
+            if (y + rh > top && y < py + ph - 8) drawSetting(c, st, left, right, y, ux, uy);
+            y += rh;
+        }
+        if (content > visible) {
+            int barH = Math.max(20, visible * visible / content);
+            int barY = top + (visible - barH) * panelScroll / Math.max(1, content - visible);
+            box(c, px + pw - 5, barY, px + pw - 3, barY + barH, ACCENT);
+        }
+    }
 
     private static int rowH(Setting st) {
-        if (st instanceof BoolSetting) return 18;
-        if (st instanceof NumberSetting) return 26;
-        if (st instanceof ModeSetting) return 18;
-        if (st instanceof ColorSetting cs) return cs.open ? 62 : 18;
+        if (st instanceof NumberSetting) return 28;
+        if (st instanceof ColorSetting cs) return cs.open ? 66 : 18;
         return 18;
     }
-    private int panelH(Module m) {
-        int sum = 26; // tytul + przelacznik
-        for (Setting st : m.settings) sum += rowH(st);
-        return sum;
-    }
 
-    private void drawPanel(DrawContext c, float ux, float uy, int mx, int my) {
-        float px = panelX(), pw = w - 12 - px;
-        float top = contentTop();
-        roundFill(c, 2, px, top, px + pw, top + panelH(selected), 10, CARD);
-        roundOutline(c, 3, px, top, px + pw, top + panelH(selected), 10, 0xFF2B2D3A);
-        float right = px + pw - 10, left = px + 10;
-        text(c, selected.name, left, top + 8, TEXT);
-        switchAt(c, right, top + 7, selected.enabled);
-        float y = top + 26;
-        float iw = pw - 20;
-        // Bind
-        text(c, "Bind", left, y + 2, MUTED);
-        boolean hovBind = in(ux, uy, px + 2, y, pw - 4, 16);
-        String bind = binding ? "wciśnij klawisz..." : selected.key == -1 ? "Brak" : keyName(selected.key);
-        textRight(c, bind, right, y + 2, binding ? pulse() : hovBind ? TEXT : MUTED);
-        y += 18;
-        for (Setting st : selected.settings) {
-            drawSetting(c, st, left, right, y, iw, ux, uy);
-            y += rowH(st);
-        }
-    }
-
-    private void drawSetting(DrawContext c, Setting st, float left, float right, float y, float iw, float ux, float uy) {
+    private void drawSetting(DrawContext c, Setting st, int l, int r, int y, float ux, float uy) {
+        boolean hov = ux >= l && ux < r && uy >= y && uy < y + 16;
         if (st instanceof BoolSetting b) {
-            text(c, b.name, left, y + 3, b.value ? TEXT : MUTED);
-            switchAt(c, right, y + 5, b.value);
+            text(c, b.name, l, y + 2, b.value ? TEXT : MUTED);
+            switchBox(c, r, y + 2, b.value);
         } else if (st instanceof ModeSetting md) {
-            boolean hov = in(ux, uy, left, y, iw, 16);
-            text(c, md.name, left, y + 3, hov ? TEXT : MUTED);
-            textRight(c, "‹ " + md.get() + " ›", right, y + 3, hov ? 0xFFFFFFFF : TEXT);
-            c.fill(Math.round(left), Math.round(y + 15), Math.round(right), Math.round(y + 16), 0x14FFFFFF);
+            text(c, md.name, l, y + 2, hov ? TEXT : MUTED);
+            textRight(c, "< " + md.get() + " >", r, y + 2, hov ? ACCENT : TEXT);
         } else if (st instanceof NumberSetting n) {
-            text(c, n.name, left, y + 1, MUTED);
-            textRight(c, fmt(n.value), right, y + 1, TEXT);
-            slider(c, left, right, y + 13, n.fraction());
+            text(c, n.name, l, y + 1, MUTED);
+            textRight(c, fmt(n.value), r, y + 1, TEXT);
+            slider(c, l, r, y + 14, n.fraction());
         } else if (st instanceof ColorSetting cs) {
-            text(c, cs.name, left, y + 2, MUTED);
-            boolean hov = in(ux, uy, right - 30, y - 1, 30, 14);
-            roundFill(c, 4, right - 26, y + 2, right - 4, y + 12, 2, cs.argb() | 0xFF000000);
-            if (hov) roundOutline(c, 5, right - 27, y + 1, right - 3, y + 13, 0xFFFFFFFF);
-            if (cs.open) colorRows(c, cs, left, right, y + 18);
+            text(c, cs.name, l, y + 2, MUTED);
+            box(c, r - 24, y + 3, r, y + 12, FIELD);
+            box(c, r - 23, y + 4, r - 1, y + 11, cs.argb() | 0xFF000000);
+            if (cs.open) colorRows(c, cs, l, r, y + 16);
         }
     }
 
-    private void slider(DrawContext c, float left, float right, float y, float frac) {
-        float kw = right - left;
-        int z = 3;
-        roundFill(c, z, left, y, right, y + 4, 2, TRACK);
-        float filled = left + kw * Math.max(0, Math.min(1, frac));
-        if (filled - left > 1) roundFill(c, z + 1, left, y, filled, y + 4, 2, pulse());
-        roundFill(c, z + 2, filled - 2.5f, y - 1.5f, filled + 2.5f, y + 5.5f, 3, 0xFFFFFFFF);
+    private void switchBox(DrawContext c, float right, float y, boolean on) {
+        box(c, right - 22, y, right, y + 11, on ? ACCENT : FIELD);
+        box(c, on ? right - 10 : right - 20, y + 1, on ? right - 2 : right - 12, y + 10, on ? 0xFF160A22 : DIM);
     }
 
-    private void switchAt(DrawContext c, float right, float y, boolean on) {
-        float x0 = right - 18, y0 = y;
-        roundFill(c, 3, x0, y0, x0 + 18, y0 + 10, 5, on ? pulse() : TRACK);
-        roundFill(c, 4, on ? x0 + 9 : x0 + 2, y0 + 2, on ? x0 + 16 : x0 + 9, y0 + 8, 3, on ? 0xFFFFFFFF : MUTED);
+    private void slider(DrawContext c, int l, int r, int y, float frac) {
+        box(c, l, y, r, y + 5, FIELD);
+        int f = Math.round(l + (r - l) * Math.max(0, Math.min(1, frac)));
+        box(c, l, y, f, y + 5, ACCENT);
+        box(c, f - 2, y - 1, f + 2, y + 6, 0xFFFFFFFF);
     }
 
-    private void colorRows(DrawContext c, ColorSetting cs, float left, float right, float y) {
-        roundFill(c, 3, left - 4, y - 2, right + 2, y + 58, 5, 0xFF14151B);
-        float bx = left + 16, bw = right - bx - 12;
+    private void colorRows(DrawContext c, ColorSetting cs, int l, int r, int y) {
+        int bx = l + 50, bw = r - bx - 4;
+        String[] names = {"Odcień", "Nasyc.", "Jasn.", "Krycie"};
         for (int i = 0; i < 4; i++) {
-            text(c, CHANNELS[i], left, y + i * 11 + 1, MUTED2);
-            c.fillGradient(RenderLayer.getGui(), Math.round(bx), Math.round(y + i * 11 + 2), Math.round(bx + bw / 2), Math.round(y + i * 11 + 8),
-                    colorAt(cs, i, 0f), colorAt(cs, i, 0.5f), 0);
-            c.fillGradient(RenderLayer.getGui(), Math.round(bx + bw / 2), Math.round(y + i * 11 + 2), Math.round(bx + bw), Math.round(y + i * 11 + 8),
-                    colorAt(cs, i, 0.5f), colorAt(cs, i, 1f), 0);
-            float kx = bx + cs.hsba[i] * (bw - 3);
-            roundFill(c, 6, kx, y + i * 11, kx + 3, y + i * 11 + 10, 1.5f, 0xFFFFFFFF);
+            int ry = y + i * 10;
+            text(c, names[i], l, ry, DIM);
+            int parts = 24;
+            for (int k = 0; k < parts; k++) {
+                int x0 = bx + bw * k / parts, x1 = bx + bw * (k + 1) / parts;
+                c.fill(x0, ry, x1 + 1, ry + 7, 0xFF000000 | colorAt(cs, i, (k + 0.5f) / parts));
+            }
+            int kx = Math.round(bx + bw * cs.hsba[i]);
+            box(c, kx - 1, ry - 1, kx + 1, ry + 8, 0xFFFFFFFF);
         }
-        float ry = y + 44;
-        text(c, "Rainbow", left, ry + 1, cs.rainbow ? TEXT : MUTED);
-        switchAt(c, right, ry + 2, cs.rainbow);
+        int ry = y + 42;
+        text(c, "Rainbow", l, ry, cs.rainbow ? TEXT : MUTED);
+        switchBox(c, r, ry, cs.rainbow);
     }
+
     private static int colorAt(ColorSetting cs, int ch, float t) {
         return switch (ch) {
-            case 0 -> 0xFF000000 | Color.HSBtoRGB(t, 1f, 1f);
-            case 1 -> 0xFF000000 | Color.HSBtoRGB(cs.hsba[0], t, cs.hsba[2]);
-            case 2 -> 0xFF000000 | Color.HSBtoRGB(cs.hsba[0], cs.hsba[1], t);
-            default -> 0xFF000000 | Math.round(t * 255) * 0x010101;
+            case 0 -> Color.HSBtoRGB(t, 1f, 1f);
+            case 1 -> Color.HSBtoRGB(cs.hsba[0], t, cs.hsba[2]);
+            case 2 -> Color.HSBtoRGB(cs.hsba[0], cs.hsba[1], t);
+            default -> Math.round(t * 255) * 0x010101;
         };
     }
     private static String fmt(double v) {
-        return v == Math.rint(v) ? String.valueOf((long) v) : String.format("%.2f", v).replaceAll("0$", "");
+        return v == Math.rint(v) ? String.valueOf((long) v) : String.format("%.2f", v).replaceAll("0+$", "");
     }
     private static String keyName(int key) {
-        String name = InputUtil.fromKeyCode(key, 0).getLocalizedText().getString();
-        return name.length() == 1 ? name.toUpperCase() : name;
+        String n = InputUtil.fromKeyCode(key, 0).getLocalizedText().getString();
+        return n.length() == 1 ? n.toUpperCase() : n;
     }
 
     // ---------- mysz i klawiatura ----------
 
     @Override public boolean mouseClicked(double mx, double my, int button) {
         layout();
-        float ux = ux(mx), uy = uy(my);
+        float ux = vx(mx), uy = vy(my);
         binding = false;
-        if (in(ux, uy, 0, 0, w, HEADER)) {
-            if (button == 0) {
-                moving = true;
-                grabX = mx - ox;
-                grabY = my - oy;
+
+        if (ux >= 0 && ux < W && uy >= 0 && uy < TOP) {
+            if (button == 0) { moving = true; grabX = mx - ox; grabY = my - oy; }
+            float tx = 40;
+            for (Category cat : Category.values()) {
+                int tw = textRenderer.getWidth(cat.title) + 18;
+                if (ux >= tx && ux < tx + tw && uy >= 8 && uy < 26) {
+                    if (tab != cat) { tab = cat; scroll = 0; panelScroll = 0; }
+                    return true;
+                }
+                tx += tw + 6;
             }
             return true;
         }
-        float tx = 12, ty = HEADER + 12;
-        for (Category cat : Category.values()) {
-            int tw = textRenderer.getWidth(cat.title) + 20;
-            if (in(ux, uy, tx, ty, tw, 20)) {
-                if (tab != cat) { tab = cat; scroll = 0; selected = modules().isEmpty() ? null : modules().get(0); }
+        if (picked != null && ux >= W - FIELD_W - PAD && ux < W && uy >= TOP && uy < H) {
+            return clickPanel(ux, uy, button);
+        }
+        for (Hit h : hits) {
+            if (h.has(ux, uy)) {
+                if (button == 0) h.m.toggle();
+                if (picked != h.m) { picked = h.m; panelScroll = 0; }
                 return true;
             }
-            tx += tw + 6;
         }
-        if (uy < listTop() - 2 || uy > h - 12) return false;
-        float ly = listTop() - scroll;
-        for (Module m : modules()) {
-            if (in(ux, uy, 12, ly, LIST, 24)) {
-                if (button == 0) { m.toggle(); selected = m; }
-                else if (button == 1) { selected = m; }
-                return true;
-            }
-            ly += 26;
-        }
-        if (selected != null && ux >= panelX()) return clickPanel(ux, uy, button);
-        return false;
+        return true; // klik w oknie nie przelatuje do gry
     }
 
     private boolean clickPanel(float ux, float uy, int button) {
-        float px = panelX(), pw = w - 12 - px;
-        float top = contentTop();
-        if (uy < top || uy > top + panelH(selected)) return false;
-        float right = px + pw - 10, left = px + 10, iw = pw - 20;
-        if (uy < top + 22) { if (button == 0) selected.toggle(); return true; }
-        float y = top + 26;
-        if (uy < y + 18) {
-            if (button == 1) selected.key = -1; else binding = true;
+        int px = W - FIELD_W - PAD, py = TOP + PAD;
+        int pw = FIELD_W, ph = H - py - PAD;
+        if (uy >= py && uy < py + 26) { picked.toggle(); return true; }
+        int top = py + 30;
+        int y = top - panelScroll;
+        int left = px + 8, right = px + pw - 10;
+        if (uy >= y && uy < y + 18) {
+            if (button == 1) picked.key = -1; else binding = true;
             return true;
         }
         y += 18;
-        for (Setting st : selected.settings) {
+        for (Setting st : picked.settings) {
             int rh = rowH(st);
             if (uy >= y && uy < y + rh) {
                 if (st instanceof BoolSetting b) b.value = !b.value;
                 else if (st instanceof ModeSetting md) md.cycle(button == 1 ? -1 : 1);
-                else if (st instanceof NumberSetting n) { dragged = n; drag(ux); }
+                else if (st instanceof NumberSetting n) { dragNum = n; drag(ux); }
                 else if (st instanceof ColorSetting cs) {
                     if (!cs.open) { cs.open = true; return true; }
-                    if (uy >= y + 46) cs.rainbow = !cs.rainbow;
-                    else if (uy >= y + 18) {
-                        int row = (int) ((uy - y) / 11);
-                        dragged = null;
+                    if (uy >= y + 56) cs.rainbow = !cs.rainbow;
+                    else if (uy >= y + 16) {
                         dragColor = cs;
-                        channel = Math.max(0, Math.min(3, row));
+                        channel = Math.max(0, Math.min(3, (int) ((uy - y - 16) / 10)));
                         drag(ux);
-                    }
+                    } else cs.open = false;
                 }
                 return true;
             }
@@ -392,47 +437,50 @@ public class ClickGui extends Screen {
     }
 
     private void drag(float ux) {
-        float px = panelX(), pw = w - 12 - px;
-        float left = px + 10, right = px + pw - 10;
-        if (dragged instanceof NumberSetting n) {
-            n.set(n.min + Math.max(0, Math.min(1, (ux - left) / (right - left))) * (n.max - n.min));
+        int left = W - FIELD_W - PAD + 8, right = W - 10;
+        if (dragNum != null) {
+            dragNum.set(dragNum.min + Math.max(0, Math.min(1, (ux - left) / (float) (right - left))) * (dragNum.max - dragNum.min));
         } else if (dragColor != null) {
-            float bx = left + 16, bw = right - bx - 12;
-            dragColor.hsba[channel] = Math.max(0, Math.min(1, (ux - bx) / (bw - 3)));
+            int bx = left + 50, bw = right - bx - 4;
+            dragColor.hsba[channel] = Math.max(0, Math.min(1, (ux - bx) / bw));
         }
     }
 
     @Override public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
         layout();
         if (moving) {
-            offsetX = (int) Math.round(mx - grabX - (width - w * s) / 2f);
-            offsetY = (int) Math.round(my - grabY - (height - h * s) / 2f);
+            offsetX = (int) Math.round(mx - grabX - (width - W * s) / 2f);
+            offsetY = (int) Math.round(my - grabY - (height - H * s) / 2f);
             layout();
-        } else drag(ux(mx));
+        } else {
+            drag(vx(mx));
+        }
         return true;
     }
 
     @Override public boolean mouseReleased(double mx, double my, int button) {
         moving = false;
-        dragged = null;
+        dragNum = null;
         dragColor = null;
         return true;
     }
 
     @Override public boolean mouseScrolled(double mx, double my, double horizontal, double vertical) {
         layout();
-        scroll -= (int) Math.round(vertical * 20);
+        float ux = vx(mx);
+        if (picked != null && ux >= W - FIELD_W - PAD) panelScroll -= (int) Math.round(vertical * 18);
+        else scroll -= (int) Math.round(vertical * 30);
         return true;
     }
 
     @Override public boolean keyPressed(int key, int scancode, int modifiers) {
-        if (binding && selected != null) {
+        if (binding && picked != null) {
             boolean clear = key == GLFW.GLFW_KEY_ESCAPE || key == GLFW.GLFW_KEY_DELETE;
-            if (key != AscentClient.GUI_KEY) selected.key = clear ? -1 : key;
+            if (key != AscentClient.GUI_KEY) picked.key = clear ? -1 : key;
             binding = false;
             return true;
         }
-        if (key == AscentClient.GUI_KEY || key == GLFW.GLFW_KEY_ESCAPE) { close(); return true; }
+        if (key == AscentClient.GUI_KEY || key == GLFW.GLFW_KEY_ESCAPE || AscentClient.terminated) { close(); return true; }
         return super.keyPressed(key, scancode, modifiers);
     }
 }

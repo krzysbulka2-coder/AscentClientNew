@@ -18,6 +18,7 @@ public class Particles extends Module {
 
     private final ModeSetting shape = add(new ModeSetting("Kształt",
             "Gwiazda", "Serce", "Kula", "Śnieżka", "Romb", "Trójkąt", "Losowy"));
+    private final ModeSetting colorMode = add(new ModeSetting("Kolory", "Jeden", "Tęcza", "Losowy"));
     private final ColorSetting color = add(new ColorSetting("Kolor", 0xFFB794FF));
     private final NumberSetting amount = add(new NumberSetting("Ilość na sekundę", 20, 0, 100, 5));
     private final NumberSetting size = add(new NumberSetting("Rozmiar", 0.15, 0.05, 0.5, 0.05));
@@ -30,10 +31,14 @@ public class Particles extends Module {
         Vec3d pos, prev, vel;
         int age, maxAge, shape;
         float hue, spin;
+        int hueIndex;
     }
 
+    /** Losowe odcienie dla trybu "Losowy" (dobierane raz przy starcie). */
     private final List<P> list = new ArrayList<>();
     private final Random random = new Random();
+    private final float[] randomHue = new float[64];
+    { for (int i = 0; i < randomHue.length; i++) randomHue[i] = random.nextFloat(); }
     private double pending;
 
     public Particles() { super("Particles", Category.VISUALS); }
@@ -50,6 +55,7 @@ public class Particles extends Module {
         p.maxAge = (int) (seconds * 20);
         p.shape = shape.index == 6 ? random.nextInt(6) : shape.index;
         p.hue = random.nextFloat();
+        p.hueIndex = random.nextInt(randomHue.length);
         p.spin = random.nextFloat() * 6.28f;
         list.add(p);
     }
@@ -87,7 +93,12 @@ public class Particles extends Module {
         for (P p : list) {
             float age = (p.age + frame.delta()) / p.maxAge;
             float alpha = Math.min(1f, Math.min(age * 6f, (1f - age) * 2.5f));
-            int c = ColorSetting.fade(color.argb(p.hue), alpha);
+            int base = switch (colorMode.index) {
+                case 1 -> color.argb(p.hue);                 // tęcza: każda cząsteczka inny odcień
+                case 2 -> color.argb(randomHue[p.hueIndex]); // losowy kolor z palety
+                default -> color.argb();
+            };
+            int c = ColorSetting.fade(base, alpha);
             Vec3d center = p.prev.lerp(p.pos, frame.delta()).subtract(frame.cam());
             if (glow.value) {
                 shape(b, center, right, up, 2, size.value * 2.5, 0,

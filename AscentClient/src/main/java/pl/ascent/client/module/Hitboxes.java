@@ -23,7 +23,7 @@ public class Hitboxes extends Module {
     private final ColorSetting mobColor = add(new ColorSetting("Kolor moba", 0xFFF97316));
     private final BoolSetting hp = add(new BoolSetting("Kolor wg HP", false));
 
-    public Hitboxes() { super("Hitboxes", Category.VISUALS); }
+    public Hitboxes() { super("Hitboxes", Category.COMBAT); }
 
     @Override public void onWorldRender(Frame frame) {
         List<Entity> targets = new ArrayList<>(mc.world.getPlayers());

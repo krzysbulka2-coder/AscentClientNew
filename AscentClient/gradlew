@@ -1,0 +1,3 @@
+#!/bin/sh
+# Gradle Wrapper (skrocony). Po prostu uruchamia Gradle z PATH.
+exec gradle "$@"
